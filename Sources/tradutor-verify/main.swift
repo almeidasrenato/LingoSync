@@ -248,12 +248,12 @@ struct Verify {
             )
         case "gabarito":
             guard arguments.count >= 4 else {
-                print("uso: gabarito <marcado.txt> <audio> [clustering|sortformer] [limiar]"); exit(1)
+                print("uso: gabarito <marcado.txt> <audio> [clustering|sortformer|nemotron] [limiar]"); exit(1)
             }
             await groundTruthGate(
                 marks: arguments[2], audio: arguments[3],
                 model: arguments.count >= 5
-                    ? (SpeakerDiarizer.Model(rawValue: arguments[4]) ?? .sortformer) : .sortformer,
+                    ? (SpeakerDiarizer.Model(rawValue: arguments[4]) ?? .nemotron) : .nemotron,
                 threshold: arguments.count >= 6 ? Float(arguments[5]) : nil)
         case "modelos-de-voz":
             guard arguments.count >= 3 else { print("faltam os caminhos dos audios"); exit(1) }
@@ -3805,6 +3805,10 @@ struct Verify {
     /// Pontua a identificação de vozes contra um gabarito feito à mão.
     ///
     /// O arquivo tem uma linha por legenda, com o tempo e quem fala entre
+        // O seletor de modelo saiu da interface em 21/11/2026: se o padrão
+        // voltar para um modelo antigo, não há como o usuário desfazer.
+        expect(SubtitleFileBuilder().speakerModel == .nemotron,
+               "o modelo de quem fala e o Nemotron 3")
     /// colchetes — `[1]`, ou `[6, 5, 7]` quando há mais de uma pessoa dentro
     /// da mesma legenda. É a única verdade que existe nestes vídeos: sem ela
     /// toda comparação entre modelos é indício.
@@ -3988,7 +3992,7 @@ struct Verify {
                 print("nao consegui ler \(path)"); continue
             }
             print(URL(fileURLWithPath: path).lastPathComponent)
-            for model in [SpeakerDiarizer.Model.clustering, .sortformer] {
+            for model in SpeakerDiarizer.Model.allCases {
                 var vozes: [Int] = []
                 var faixas = 0
                 var fundidas = 0

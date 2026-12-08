@@ -240,10 +240,6 @@ struct SubtitleStudioView: View {
                     if !readsImage, model.recognitionEngine.supportsDiarization {
                         Menu {
                             Toggle(L("Identificar quem fala", "Identify speakers"), isOn: $model.diarizeSpeakers)
-                            Picker(L("Modelo de vozes", "Voice model"), selection: $model.speakerModel) {
-                                ForEach(SpeakerDiarizer.Model.allCases) { Text($0.displayName).tag($0) }
-                            }
-                            .disabled(!model.diarizeSpeakers)
                             Toggle(L("Uma cor por locutor", "One color per speaker"), isOn: $model.colorBySpeaker)
                                 .disabled(!model.diarizeSpeakers)
                         } label: {

@@ -227,7 +227,7 @@ public final class SubtitleFileBuilder {
     private var translator: (any Translator)?
 
     /// Qual modelo identifica quem fala, quando `diarize` está ligado.
-    public var speakerModel: SpeakerDiarizer.Model = .sortformer
+    public var speakerModel: SpeakerDiarizer.Model = .nemotron
 
     private let log = Logger(subsystem: "app.tradutor", category: "SubtitleFile")
 

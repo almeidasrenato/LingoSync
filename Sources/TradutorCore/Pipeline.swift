@@ -48,12 +48,12 @@ public final class Pipeline {
     }
 
     /// Qual modelo identifica quem fala.
-    public var speakerModel: SpeakerDiarizer.Model =
-        SpeakerDiarizer.Model(rawValue: UserDefaults.standard.string(forKey: "modeloDeLocutor") ?? "")
-        ?? .sortformer
-    {
-        didSet { UserDefaults.standard.set(speakerModel.rawValue, forKey: "modeloDeLocutor") }
-    }
+    ///
+    /// Não é mais escolha do usuário nem preferência gravada: o Nemotron 3
+    /// ganhou ou empatou nos três gabaritos (ver `nemotronTurns`), e ler
+    /// `modeloDeLocutor` deixaria preso no modelo antigo quem o escolheu
+    /// antes de o seletor sair da interface.
+    public var speakerModel: SpeakerDiarizer.Model = .nemotron
 
     /// Uma cor por locutor, na janela e no `.srt` exportado.
     public var colorBySpeaker: Bool = UserDefaults.standard.bool(forKey: "coresPorLocutor") {

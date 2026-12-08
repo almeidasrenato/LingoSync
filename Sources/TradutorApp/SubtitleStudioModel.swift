@@ -174,7 +174,7 @@ final class SubtitleStudioModel {
     /// Identificar quem fala. Copiado do painel ao abrir a janela, como os
     /// idiomas.
     var diarizeSpeakers = false
-    var speakerModel: SpeakerDiarizer.Model = .sortformer
+    var speakerModel: SpeakerDiarizer.Model = .nemotron
     /// Uma cor por locutor, na lista, no vídeo e no `.srt` exportado.
     var colorBySpeaker = true
 

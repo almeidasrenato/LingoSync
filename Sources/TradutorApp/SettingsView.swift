@@ -437,23 +437,13 @@ struct SettingsView: View {
                             "Splits subtitles by speaker and marks each change with a dash. "
                             + "Adds a step to generation."))
 
-                // Visíveis mesmo desligadas, e apagadas.
+                // Visível mesmo desligada, e apagada.
                 //
-                // Estavam escondidas atrás do interruptor, e o resultado foi
-                // ninguém as achar: quem não liga a identificação não
-                // descobre que existe escolha de modelo nem de cor.
+                // Estava escondida atrás do interruptor, e o resultado foi
+                // ninguém a achar: quem não liga a identificação não
+                // descobre que existe escolha de cor. A escolha de modelo
+                // saiu em 21/11/2026: o Nemotron 3 é o único.
                 Group {
-                    HStack(spacing: 6) {
-                        caption(L("Por", "With"))
-                        PillPicker(title: L("Modelo de vozes", "Voice model"), selection: $pipeline.speakerModel,
-                                   options: SpeakerDiarizer.Model.allCases, label: \.displayName,
-                                   width: .infinity)
-                        .controlSize(.small)
-                        .help(L("Sortformer é um modelo só, ponta a ponta: mais rápido, marca mais legendas e devolve sempre o mesmo resultado. Agrupamento de vozes segmenta, extrai a voz e agrupa — acha menos vozes em conversa de duas pessoas.",
-                                "Sortformer is a single end-to-end model: faster, labels more subtitles and always returns the same result. Voice clustering segments, extracts voices and groups them — it finds fewer voices in two-person conversations."))
-                    }
-                    .padding(.leading, 18)
-
                     Toggle(L("Uma cor por locutor", "One color per speaker"), isOn: $pipeline.colorBySpeaker)
                         .font(.control)
                         // O rótulo da caixa não apaga sozinho quando está

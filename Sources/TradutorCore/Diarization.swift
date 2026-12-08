@@ -20,6 +20,9 @@ public enum SpeakerDiarizer {
     public enum Model: String, CaseIterable, Identifiable, Sendable {
         case clustering
         case sortformer
+        /// O que o app usa. Os outros dois ficam para os gates compararem, e
+        /// o Sortformer segue sendo a régua de voz do Whisper.
+        case nemotron
 
         public var id: String { rawValue }
 
@@ -27,6 +30,7 @@ public enum SpeakerDiarizer {
             switch self {
             case .clustering: L("Agrupamento de vozes", "Voice clustering")
             case .sortformer: "Sortformer"
+            case .nemotron: "Nemotron 3"
             }
         }
     }
@@ -95,6 +99,8 @@ public enum SpeakerDiarizer {
         switch model {
         case .sortformer:
             return try await sortformerTurns(in: samples, progress: progress)
+        case .nemotron:
+            return try await nemotronTurns(in: samples, progress: progress)
         case .clustering:
             return try await clusteringTurns(
                 in: samples, threshold: threshold, minimumSpeech: minimumSpeech, progress: progress
@@ -146,6 +152,72 @@ public enum SpeakerDiarizer {
                 .sorted { $0.start < $1.start }
         )
         log.info("locutores: \(Set(turns.map(\.speaker)).count, privacy: .public) em \(turns.count, privacy: .public) faixas")
+        return turns
+    }
+
+    /// Nemotron 3: o sucessor do Sortformer, com teto de oito vozes em vez
+    /// de quatro. É o modelo do app desde 21/11/2026, e o único que a
+    /// interface usa — a escolha de modelo saiu dela.
+    ///
+    /// Acerto de locutor nas **legendas finais** do app (`gerar` +
+    /// `quemfala.py`, Apple, três execuções por caso, FluidAudio 0.18.4):
+    ///
+    ///                    2 pessoas   5 pessoas   10 pessoas (anime)
+    ///     Sortformer        97%         72%          47%
+    ///     Nemotron 3        97%       84–88%         47%
+    ///
+    /// O gate `gabarito`, que lê o áudio **cru**, dá 97 / 84 / 67–72% contra
+    /// 97 / 68 / 50% do Sortformer (e 61% no anime com o perfil `fast32`):
+    /// o ganho do anime não chega ao app. Com o áudio nivelado o modelo acha
+    /// duas vozes ali; sem nivelar, três numa execução e duas na outra — não
+    /// é repetível naquele vídeo. Meça pelo caminho do app.
+    ///
+    /// `offline` é o perfil de arquivo gravado (blocos de 27 s) e roda só na
+    /// GPU; a identificação só existe em vídeo, então a latência não conta.
+    /// Depois do primeiro download (190 MB) carregar não usa rede: o
+    /// FluidAudio confere o disco antes de baixar.
+    private static func nemotronTurns(
+        in samples: [Float],
+        progress: @escaping @Sendable (Double) -> Void
+    ) async throws -> [Turn] {
+        let config = Nemotron3Config.offline
+        let models = try await Nemotron3Models.loadFromHuggingFace(
+            config: config,
+            cacheDirectory: directory,
+            progressHandler: { fraction in
+                progress(fraction.fractionCompleted * 0.5)
+            }
+        )
+
+        // Síncrono e pesado por dentro, como o Sortformer: vai para uma
+        // thread de fundo. O diarizador não é seguro entre threads, então
+        // nasce e morre dentro dela.
+        let segments: [Nemotron3Segment] = try await withCheckedThrowingContinuation { continuation in
+            DispatchQueue.global(qos: .userInitiated).async {
+                do {
+                    let diarizer = Nemotron3Diarizer(config: config, models: models)
+                    let (probabilities, frames) = try diarizer.processComplete(samples)
+                    continuation.resume(returning: Nemotron3Diarizer.segments(
+                        probabilities: probabilities, frameCount: frames))
+                } catch {
+                    continuation.resume(throwing: error)
+                }
+            }
+        }
+        progress(1)
+
+        let turns = pruneTinyVoices(
+            segments
+                .map {
+                    Turn(
+                        speaker: "speaker_\($0.speakerIndex)",
+                        start: TimeInterval($0.startSeconds),
+                        end: TimeInterval($0.endSeconds)
+                    )
+                }
+                .sorted { $0.start < $1.start }
+        )
+        log.info("nemotron 3: \(Set(turns.map(\.speaker)).count, privacy: .public) vozes em \(turns.count, privacy: .public) faixas")
         return turns
     }
 

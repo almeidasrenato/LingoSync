@@ -15,7 +15,7 @@ let package = Package(
         // Reconhecimento amplo, inclusive CJK. Whisper large-v3-turbo no ANE.
         .package(url: "https://github.com/argmaxinc/WhisperKit.git", from: "0.9.0"),
         // Reconhecimento rapido para os 25 idiomas europeus (Parakeet-TDT v3).
-        .package(url: "https://github.com/FluidInference/FluidAudio.git", from: "0.5.0"),
+        .package(url: "https://github.com/FluidInference/FluidAudio.git", from: "0.18.4"),
     ],
     targets: [
         // Fase 1-3: captura, normalizacao e segmentacao.

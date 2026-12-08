@@ -156,7 +156,7 @@ Dois defeitos achados tirando esse print (30/09/2026):
 
 Bandeiras: `--motor <parakeet|whisper|qwen|qwenLarge>`, `--tradutor
 <apple|deepl|google|hunyuan>`, `--locutores`, `--cores`, `--modelo
-<clustering|sortformer>`, `--retraduzir <motor>`.
+<clustering|sortformer|nemotron>`, `--retraduzir <motor>`.
 
 Quatro coisas que já custaram tempo:
 
@@ -640,7 +640,8 @@ caracteres. Parar a repetição por "não houve sorteio" foi medido e desfeito.
 | Cohere Transcribe 8 bits | sem marcação de tempo, 40 s para 90 s, 7 GB de cache do ANE |
 | Nemotron 3.5 | perdeu as seis falas de 1,2 a 2,0 s de um vídeo (14 de 28 trechos contra 21 da Apple); 16 de 39 em japonês |
 | Parakeet Unified EN | mesmo texto do v3 em inglês, o mais rápido (181×) e o mais preciso no tempo, mas só inglês — 586 MB por nada |
-| Parakeet `tdtJa` | um terço do texto (239 caracteres contra 736 da Apple), com truncamento no meio da palavra. Descartados como causa: agrupamento, limiar de arquivo longo, nível do áudio, `decoderState` e dica de idioma |
+| Parakeet `tdtJa` | um terço do texto (239 caracteres contra 736 da Apple), com truncamento no meio da palavra. Descartados como causa: agrupamento, limiar de arquivo longo, nível do áudio, `decoderState` e dica de idioma. **Medido de novo no FluidAudio 0.18.4 (21/11/2026)**, que consertou a emenda de janela: agora entrega o texto inteiro (5234 caracteres para 5232 da referência do TED), mas com CER 12,2% (leitura 5,2%) e 27 `。` em 16 min — o pior dos cinco. Continua fora |
+| Haas-ja-v1.0 (port MLX não oficial, 21/11/2026) | na palestra do TED, CER 9,6% cru e 8,8% tirando hesitação por regex, contra 8,1% do Qwen 1.7B, 8,4% da Apple e 7,9% do Whisper; pela leitura, 4,5% contra 4,2%, 4,3% e 3,5%. **Quase não pontua**: 20 `。` em 16 min contra 116 do Qwen, e pontuação é o que fecha legenda (corte 45/26 contra 70/66; 55 palavras partidas entre legendas). Deixa `まあ` e `えー`, ao contrário do que o cartão do modelo diz. Ganha em velocidade (16 min em 10,7 s, pico de 3,2 GB) e empata com o Qwen no tempo (desvio mediano −0,03 s). Um vídeo, uma execução, monólogo; o port corta a cada 30 s no ponto mais quieto. Saídas em `scratchpad/transcricao-ted/resultados/macos27/` |
 
 ### Qwen3-ASR: o único motor fora do processo
 
@@ -701,9 +702,9 @@ contra 19,3 s e 1661).
 **O custo é o modelo, não o app**: 20,2 s de geração para 19,3 s de processo
 Python. `writeWAV`, o processo e a leitura do `.srt` somam menos de 1 s. O que
 mudaria a ordem de grandeza é sair do MLX —
-`FluidInference/qwen3-asr-0.6b-coreml` existe, mas o FluidAudio 0.15.7 que o
-app já usa **não expõe ASR do Qwen**, só TTS. Seria escrever o laço de
-decodificação à mão.
+`FluidInference/qwen3-asr-0.6b-coreml` existe, mas o FluidAudio que o app já
+usa **não expõe ASR do Qwen**, só TTS (o backend experimental saiu na 0.15.3;
+conferido de novo na 0.18.4). Seria escrever o laço de decodificação à mão.
 
 ### A lista de termos foi removida
 
@@ -1668,9 +1669,12 @@ geração.
 
 ## Quem fala
 
-`SpeakerDiarizer` roda o `DiarizerManager` ou o `OfflineSortformerDiarizer` do
-FluidAudio sobre o áudio de 16 kHz. É **outro modelo**, não recurso do
-reconhecedor; vale para qualquer motor que marque tempo. Só em vídeo.
+`SpeakerDiarizer` roda o `Nemotron3Diarizer` do FluidAudio sobre o áudio de
+16 kHz — ver "Nemotron 3 no lugar do Sortformer", logo abaixo. O
+`DiarizerManager` (agrupamento) e o `OfflineSortformerDiarizer` continuam no
+código para os gates compararem, e o Sortformer segue sendo a régua de voz do
+Whisper. É **outro modelo**, não recurso do reconhecedor; vale para qualquer
+motor que marque tempo. Só em vídeo.
 
 O resultado entra **antes** do agrupamento, porque a troca de locutor é
 fronteira de legenda. No arquivo a troca ganha travessão; o nome não vai para o
@@ -1682,7 +1686,7 @@ substitui o anterior (`pruneTinyVoices` produz esses buracos de propósito).
 
 | Escolha | Valor | Por quê |
 |---|---|---|
-| Modelo padrão | **Sortformer** | 1,4 s contra 3,6 s, 101 de 104 legendas marcadas contra 114 de 123, e repetível |
+| Modelo | **Nemotron 3**, perfil `offline` | único que o app usa desde 21/11/2026; antes era o Sortformer (1,4 s contra 3,6 s do agrupamento, e repetível) |
 | `minimumSpeech` | **0,5 s** | o padrão de 1 s descarta a troca curta: 87 faixas e 133 s contra 175 e 201 s |
 | `minimumVoiceTime` | **2 s** | `pruneTinyVoices` descarta voz de 1 s e o trecho fica **sem** locutor em vez de com o do vizinho |
 | `clusteringThreshold` | **0,70** | varrido de 0,50 a 0,90; único que preserva distinção nos quatro arquivos. Acima de 0,71 o recorte de 96 s colapsa para uma voz |
@@ -1691,6 +1695,59 @@ substitui o anterior (`pruneTinyVoices` produz esses buracos de propósito).
 | `chunkOverlap` | **2 s** | sobreposição entre os blocos de 10 s do agrupamento. O padrão do FluidAudio é 0 e a mesma pessoa muda de rótulo entre blocos: acerto de 88→91%, 72→78% e 61→61% nos três gabaritos. 5 s piora o inglês e dobra o tempo |
 
 ### Qual modelo é melhor, contra gabarito humano
+### Nemotron 3 no lugar do Sortformer (21/11/2026)
+
+O FluidAudio subiu de 0.15.7 para 0.18.4 e trouxe o Nemotron 3 Diarization, o
+sucessor do Sortformer com teto de **oito** vozes em vez de quatro. O app
+compilou contra a versão nova sem mudar uma linha, e Sortformer e agrupamento
+deram números idênticos nas duas versões, nos três gabaritos.
+
+A pedido, ele **substituiu** os outros dois: a escolha de modelo saiu do painel
+e da janela de legendas, e `modeloDeLocutor` deixou de ser lido — quem tinha
+gravado o modelo antigo ficaria preso nele sem ter onde trocar. `--modelo` e o
+gate `gabarito` ainda aceitam os três; `tradutor-verify locutores` reprova se o
+padrão voltar.
+
+Acerto de locutor nas **legendas finais** (`gerar` + `quemfala.py`, Apple,
+três execuções por caso):
+
+```
+                     Sortformer        Nemotron 3
+9 min, 2 pessoas     97 · 97 · 97      97 · 97 · 97     mistura 0 e 0
+inglês, 5 pessoas    72 · 72 · 72      84 · 88 · 84     mistura 3–4 e 3
+anime, 10 pessoas    47 · 47 · 47      47 · 47 · 47     mistura 1–2 e 3
+```
+
+**O ganho é no vídeo de cinco pessoas. No anime não há ganho no app**, e as
+legendas misturadas e sem rótulo sobem um pouco (3 contra 1–2; 2–3 contra 1).
+
+O gate `gabarito` dizia outra coisa, e quase foi o número registrado:
+
+```
+                     Sortformer   agrupamento   Nemotron `offline`   `fast32`
+9 min, 2 pessoas        97%          91%             97%               97%
+inglês, 5 pessoas       68%          48%             84%               84%
+anime, 10 pessoas       50%          56%           67–72%              61%
+```
+
+Ele lê o áudio **cru** (`load16kMono`), e o app entrega ao modelo o áudio
+nivelado. No anime, com o áudio nivelado o Nemotron acha duas vozes; com
+`TRADUTOR_SEM_NIVELAMENTO=1`, três numa execução (67%) e duas na outra (47%)
+— não é repetível naquele vídeo. `TRADUTOR_SEM_FUSAO=1` não muda nada, então
+não é a fusão. Os "67–72%" do gate são os mesmos rótulos nas duas execuções:
+muda o desempate do mapeamento de maioria. **Meça quem fala pelo caminho do
+app**, como o reconhecimento.
+
+Não medido: entregar ao diarizador o PCM original e ao reconhecedor o
+nivelado; `boundaryLead` (0,50 s, varrido para o atraso do Sortformer) com o
+modelo novo; tempo e memória isolados. Uma geração do vídeo de 9 minutos com
+Qwen 1.7B e locutores passou em 66 s, sem estouro de memória da GPU. O perfil
+`offline` roda só na GPU. Licença do modelo: OpenMDW-1.1, da NVIDIA.
+
+Saídas em `scratchpad/transcricao-ted/resultados/fluidaudio-0.18/`.
+
+As seções abaixo são de quando o padrão era o Sortformer e a escolha existia.
+
 
 `Videos Exemplo/*.quem-fala*.txt` tem a marcação à mão. Acerto de identidade
 por legenda, pelo mapeamento de maioria:
@@ -1859,9 +1916,9 @@ branco um locutor desconhecido seria inventar identidade.
 (255,255,255) sobre fundo (249,249,249). `listSpeakerColor` troca pelo azul de
 destaque; sobre o vídeo continua branco.
 
-Na janela os três controles ficam num menu só (ícone de duas pessoas); no
-painel ficam **visíveis mesmo desligados**, apagados — escondidos atrás do
-interruptor, ninguém os achava. `TRADUTOR_MEASURE_POPOVER=1` desenha o painel
+Na janela os controles ficam num menu só (ícone de duas pessoas); no painel
+ficam **visíveis mesmo desligados**, apagados — escondidos atrás do
+interruptor, ninguém os achava. Eram três; o de modelo saiu em 21/11/2026. `TRADUTOR_MEASURE_POPOVER=1` desenha o painel
 em `/tmp/painel.png`.
 
 ---
@@ -2445,8 +2502,9 @@ primeiro uso:
 ```
 1,2 GB  whisper/     (turbo)
 469 MB  parakeet-tdt-0.6b-v3/    só se escolhido no seletor
- 13 MB  speaker-diarization/     vozes: segmentação e embedding
-243 MB  sortformer/              vozes: modelo ponta a ponta
+ 13 MB  speaker-diarization/     vozes: embedding (fusão de rótulos)
+190 MB  nemotron-3-diarization/  vozes: quem fala
+243 MB  sortformer/              régua de voz do Whisper, não mais quem fala
 ```
 
 Fora de `models/`, na mesma pasta:
