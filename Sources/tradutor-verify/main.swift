@@ -4,6 +4,7 @@ import AVFoundation
 import Foundation
 import CryptoKit
 import TradutorCore
+import VideoToolbox
 
 // Portoes das fases 4 e 5. Roda sem captura de audio, entao nao depende da
 // permissao do sistema.
@@ -45,6 +46,7 @@ struct Verify {
                                             legenda desenhada no video: sem video, a montagem;
                                             com video, as legendas lidas, o gabarito e o instante
               tradutor-verify faixas        video com duas faixas: escolha pelo idioma
+              tradutor-verify resolucao     video que troca de resolucao no meio: a legenda na imagem atravessa
               tradutor-verify fonte <video> [idioma] [motor]
                                             imprime as falas reconhecidas, uma por linha
               tradutor-verify traduzir <arquivo> [origem] [destino]
@@ -191,6 +193,7 @@ struct Verify {
                 gabarito: option("--gabarito"), oracle: arguments.contains("--oraculo"),
                 area: desenhada ?? faixa)
         case "faixas": await trackGate()
+        case "resolucao": await resolutionGate()
         case "fonte":
             guard arguments.count >= 3 else { print("falta o caminho do video"); exit(1) }
             await dumpSource(
@@ -1225,6 +1228,236 @@ struct Verify {
 
         print(failures == 0 ? "formatos ok" : "\(failures) falhas")
         exit(failures == 0 ? 0 : 1)
+    }
+
+    // MARK: Video que troca de resolucao
+
+    /// H.264 que muda de resolucao no meio da faixa, com os parametros novos
+    /// so dentro do quadro-chave: o cabecalho do MP4 continua dizendo a
+    /// resolucao do comeco. E o que um stream adaptativo colado num arquivo
+    /// so entrega (08/12/2026, video de 3 h com ~280 trocas entre 720p e
+    /// 480p): o leitor do sistema para na primeira troca com "Cannot Decode",
+    /// e a leitura da legenda na imagem dizia "Nao consegui ler os quadros".
+    ///
+    /// A legenda de DEPOIS da troca e a que prova o conserto: a de antes o
+    /// leitor do sistema ja lia.
+    static func resolutionGate() async {
+        failures = 0
+        print("video que troca de resolucao no meio\n")
+
+        let pasta = FileManager.default.temporaryDirectory
+            .appendingPathComponent("tradutor-resolucao-\(UUID().uuidString)", isDirectory: true)
+        try? FileManager.default.createDirectory(at: pasta, withIntermediateDirectories: true)
+        let video = pasta.appendingPathComponent("troca.mp4")
+        let trechos = [(640, 360, "FIRST LINE"), (424, 240, "SECOND LINE")]
+        do {
+            try await escreveTrocaDeResolucao(video, trechos: trechos)
+        } catch {
+            print("FALHA ao montar o arquivo de teste: \(error.localizedDescription)")
+            try? FileManager.default.removeItem(at: pasta)
+            exit(1)
+        }
+
+        // Controle: sem o defeito no arquivo, o gate passaria sem o conserto.
+        // Nao e `expect`: se um macOS futuro passar a decodificar a troca, o
+        // app nao quebrou — so este arquivo deixou de provar alguma coisa.
+        let (lidos, erro) = await quadrosDoLeitorDoSistema(video)
+        print("  controle: o leitor do sistema entrega \(lidos) de \(trechos.count * quadrosPorTrecho) quadros"
+              + (erro.map { " (\($0))" } ?? " — o arquivo NAO reproduz mais o defeito") + "\n")
+
+        do {
+            let reading = try await BurnedSubtitle.read(from: video, language: .english)
+            for cue in reading.cues {
+                print("  \(SRTWriter.timecode(cue.start)) --> \(SRTWriter.timecode(cue.end))  \(cue.source)")
+            }
+            let troca = Double(quadrosPorTrecho) / Double(quadrosPorSegundo)
+            expect(reading.cues.contains { $0.source.contains("FIRST") && $0.start < troca },
+                   "a legenda de antes da troca e lida")
+            expect(reading.cues.contains { $0.source.contains("SECOND") && abs($0.start - troca) < 0.2 },
+                   "a legenda de depois da troca e lida, e comeca na troca")
+            expect(abs(reading.videoEnd - 2 * troca) < 0.2,
+                   String(format: "o video e lido ate o fim (%.1f s)", reading.videoEnd))
+        } catch {
+            expect(false, "a leitura atravessa a troca de resolucao (\(error.localizedDescription))")
+        }
+
+        try? FileManager.default.removeItem(at: pasta)
+        print("")
+        print(failures == 0 ? "troca de resolucao ok" : "\(failures) falhas")
+        exit(failures == 0 ? 0 : 1)
+    }
+
+    static let quadrosPorSegundo = 10
+    static let quadrosPorTrecho = 20
+
+    /// Cada trecho sai de um codificador proprio, e os dois vao para UMA
+    /// faixa com a descricao do primeiro: os SPS/PPS do segundo entram na
+    /// frente do quadro-chave dele, com prefixo de tamanho, como no arquivo
+    /// que mostrou o defeito.
+    static func escreveTrocaDeResolucao(_ url: URL, trechos: [(Int, Int, String)]) async throws {
+        func falha(_ codigo: Int) -> NSError { NSError(domain: "resolucao", code: codigo) }
+        let duracao = CMTime(value: 1, timescale: CMTimeScale(quadrosPorSegundo))
+        var amostras: [CMSampleBuffer] = []
+        var descricao: CMFormatDescription?
+
+        for (trecho, (largura, altura, texto)) in trechos.enumerated() {
+            var sessao: VTCompressionSession?
+            guard VTCompressionSessionCreate(
+                allocator: nil, width: Int32(largura), height: Int32(altura),
+                codecType: kCMVideoCodecType_H264, encoderSpecification: nil,
+                imageBufferAttributes: nil, compressedDataAllocator: nil,
+                outputCallback: nil, refcon: nil, compressionSessionOut: &sessao
+            ) == noErr, let sessao else { throw falha(1) }
+            defer { VTCompressionSessionInvalidate(sessao) }
+            // Sem quadro B: a ordem de gravacao e a de exibicao.
+            VTSessionSetProperty(sessao, key: kVTCompressionPropertyKey_AllowFrameReordering, value: kCFBooleanFalse)
+
+            let quadro = try quadroComTexto(texto, largura: largura, altura: altura)
+            let guardadas = NSMutableArray()
+            for indice in 0..<quadrosPorTrecho {
+                let tempo = CMTimeMultiply(duracao, multiplier: Int32(trecho * quadrosPorTrecho + indice))
+                VTCompressionSessionEncodeFrame(
+                    sessao, imageBuffer: quadro, presentationTimeStamp: tempo, duration: duracao,
+                    frameProperties: nil, infoFlagsOut: nil
+                ) { estado, _, amostra in
+                    if estado == noErr, let amostra { guardadas.add(amostra) }
+                }
+            }
+            VTCompressionSessionCompleteFrames(sessao, untilPresentationTimeStamp: .invalid)
+            let codificadas = guardadas.map { $0 as! CMSampleBuffer }
+            guard codificadas.count == quadrosPorTrecho else { throw falha(2) }
+
+            if descricao == nil { descricao = CMSampleBufferGetFormatDescription(codificadas[0]) }
+            guard let descricao else { throw falha(3) }
+            for amostra in codificadas {
+                amostras.append(trecho == 0 ? amostra : try comDescricao(descricao, amostra))
+            }
+        }
+
+        let escritor = try AVAssetWriter(outputURL: url, fileType: .mp4)
+        let entrada = AVAssetWriterInput(mediaType: .video, outputSettings: nil, sourceFormatHint: descricao)
+        escritor.add(entrada)
+        guard escritor.startWriting() else { throw escritor.error ?? falha(4) }
+        escritor.startSession(atSourceTime: .zero)
+        for amostra in amostras {
+            while !entrada.isReadyForMoreMediaData { try await Task.sleep(nanoseconds: 2_000_000) }
+            guard entrada.append(amostra) else { throw escritor.error ?? falha(5) }
+        }
+        entrada.markAsFinished()
+        await escritor.finishWriting()
+        guard escritor.status == .completed else { throw escritor.error ?? falha(6) }
+    }
+
+    /// A mesma amostra com a descricao do primeiro trecho; no quadro-chave,
+    /// os SPS/PPS da propria amostra vao na frente dos dados.
+    static func comDescricao(_ descricao: CMFormatDescription, _ amostra: CMSampleBuffer) throws -> CMSampleBuffer {
+        func falha(_ codigo: Int) -> NSError { NSError(domain: "resolucao", code: codigo) }
+        guard let dados = CMSampleBufferGetDataBuffer(amostra),
+              let propria = CMSampleBufferGetFormatDescription(amostra) else { throw falha(10) }
+        var bytes = [UInt8](repeating: 0, count: CMBlockBufferGetDataLength(dados))
+        guard CMBlockBufferCopyDataBytes(dados, atOffset: 0, dataLength: bytes.count, destination: &bytes) == noErr
+        else { throw falha(11) }
+
+        let anexos = CMSampleBufferGetSampleAttachmentsArray(amostra, createIfNecessary: false) as? [[CFString: Any]]
+        let chave = anexos?.first?[kCMSampleAttachmentKey_NotSync] as? Bool != true
+        if chave {
+            var total = 0
+            var prefixo = Int32(0)
+            CMVideoFormatDescriptionGetH264ParameterSetAtIndex(
+                propria, parameterSetIndex: 0, parameterSetPointerOut: nil, parameterSetSizeOut: nil,
+                parameterSetCountOut: &total, nalUnitHeaderLengthOut: &prefixo)
+            // O prefixo de tamanho do codificador do sistema e de 4 bytes; outro
+            // valor mudaria a montagem abaixo.
+            guard prefixo == 4, total >= 2 else { throw falha(12) }
+            var parametros: [UInt8] = []
+            for indice in 0..<total {
+                var ponteiro: UnsafePointer<UInt8>?
+                var tamanho = 0
+                CMVideoFormatDescriptionGetH264ParameterSetAtIndex(
+                    propria, parameterSetIndex: indice, parameterSetPointerOut: &ponteiro,
+                    parameterSetSizeOut: &tamanho, parameterSetCountOut: nil, nalUnitHeaderLengthOut: nil)
+                guard let ponteiro else { throw falha(13) }
+                parametros += withUnsafeBytes(of: UInt32(tamanho).bigEndian) { Array($0) }
+                parametros += UnsafeBufferPointer(start: ponteiro, count: tamanho)
+            }
+            bytes = parametros + bytes
+        }
+
+        var bloco: CMBlockBuffer?
+        guard CMBlockBufferCreateWithMemoryBlock(
+            allocator: nil, memoryBlock: nil, blockLength: bytes.count, blockAllocator: nil,
+            customBlockSource: nil, offsetToData: 0, dataLength: bytes.count,
+            flags: kCMBlockBufferAssureMemoryNowFlag, blockBufferOut: &bloco
+        ) == noErr, let bloco,
+            CMBlockBufferReplaceDataBytes(with: bytes, blockBuffer: bloco, offsetIntoDestination: 0,
+                                          dataLength: bytes.count) == noErr
+        else { throw falha(14) }
+
+        var tempos = CMSampleTimingInfo(
+            duration: CMSampleBufferGetDuration(amostra),
+            presentationTimeStamp: CMSampleBufferGetPresentationTimeStamp(amostra),
+            decodeTimeStamp: .invalid)
+        var tamanho = bytes.count
+        var nova: CMSampleBuffer?
+        guard CMSampleBufferCreateReady(
+            allocator: nil, dataBuffer: bloco, formatDescription: descricao, sampleCount: 1,
+            sampleTimingEntryCount: 1, sampleTimingArray: &tempos,
+            sampleSizeEntryCount: 1, sampleSizeArray: &tamanho, sampleBufferOut: &nova
+        ) == noErr, let nova else { throw falha(15) }
+        // Sem a marca, todo quadro viraria quadro-chave no arquivo.
+        if !chave, let lista = CMSampleBufferGetSampleAttachmentsArray(nova, createIfNecessary: true),
+           CFArrayGetCount(lista) > 0 {
+            let dicionario = unsafeBitCast(CFArrayGetValueAtIndex(lista, 0), to: CFMutableDictionary.self)
+            CFDictionarySetValue(dicionario,
+                                 Unmanaged.passUnretained(kCMSampleAttachmentKey_NotSync).toOpaque(),
+                                 Unmanaged.passUnretained(kCFBooleanTrue).toOpaque())
+        }
+        return nova
+    }
+
+    /// Fundo escuro com uma linha branca centrada na faixa de baixo, onde a
+    /// leitura procura a legenda.
+    static func quadroComTexto(_ texto: String, largura: Int, altura: Int) throws -> CVPixelBuffer {
+        var criado: CVPixelBuffer?
+        CVPixelBufferCreate(nil, largura, altura, kCVPixelFormatType_32BGRA, [
+            kCVPixelBufferCGBitmapContextCompatibilityKey: true,
+            kCVPixelBufferIOSurfacePropertiesKey: [:] as CFDictionary,
+        ] as CFDictionary, &criado)
+        guard let quadro = criado else { throw NSError(domain: "resolucao", code: 20) }
+        CVPixelBufferLockBaseAddress(quadro, [])
+        defer { CVPixelBufferUnlockBaseAddress(quadro, []) }
+        guard let contexto = CGContext(
+            data: CVPixelBufferGetBaseAddress(quadro), width: largura, height: altura,
+            bitsPerComponent: 8, bytesPerRow: CVPixelBufferGetBytesPerRow(quadro),
+            space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
+        ) else { throw NSError(domain: "resolucao", code: 21) }
+        contexto.setFillColor(CGColor(gray: 0.15, alpha: 1))
+        contexto.fill(CGRect(x: 0, y: 0, width: largura, height: altura))
+        let linha = CTLineCreateWithAttributedString(NSAttributedString(string: texto, attributes: [
+            .font: NSFont.boldSystemFont(ofSize: CGFloat(altura) * 0.1),
+            NSAttributedString.Key(kCTForegroundColorAttributeName as String): CGColor(gray: 1, alpha: 1),
+        ]))
+        let caixa = CTLineGetBoundsWithOptions(linha, [])
+        contexto.textPosition = CGPoint(x: (CGFloat(largura) - caixa.width) / 2, y: CGFloat(altura) * 0.08)
+        CTLineDraw(linha, contexto)
+        return quadro
+    }
+
+    /// Quantos quadros o `AVAssetReader` sozinho entrega, e o erro com que
+    /// parou — o que o app fazia antes do conserto.
+    static func quadrosDoLeitorDoSistema(_ url: URL) async -> (Int, String?) {
+        let asset = AVURLAsset(url: url)
+        guard let faixa = try? await asset.loadTracks(withMediaType: .video).first,
+              let leitor = try? AVAssetReader(asset: asset) else { return (0, "nao abriu") }
+        let saida = AVAssetReaderTrackOutput(track: faixa, outputSettings: [
+            kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
+        ])
+        leitor.add(saida)
+        guard leitor.startReading() else { return (0, leitor.error?.localizedDescription) }
+        var quadros = 0
+        while saida.copyNextSampleBuffer() != nil { quadros += 1 }
+        return (quadros, leitor.status == .failed ? leitor.error?.localizedDescription ?? "falhou" : nil)
     }
 
     // MARK: Faixa de audio por idioma
@@ -3572,6 +3805,10 @@ struct Verify {
                "trechos dentro da mesma faixa ficam com o mesmo locutor")
         expect(marked[2].speaker == "Locutor 2",
                "a faixa seguinte vira outro locutor")
+        // O seletor de modelo saiu da interface em 21/11/2026: se o padrão
+        // voltar para um modelo antigo, não há como o usuário desfazer.
+        expect(SubtitleFileBuilder().speakerModel == .nemotron,
+               "o modelo de quem fala e o Nemotron 3")
         // Travessão: a regra é uma só para a janela e para o arquivo, e o
         // trecho sem dono no meio não é troca de pessoa. `pruneTinyVoices`
         // produz esse buraco de propósito, e marcá-lo diria ao leitor que
@@ -3805,10 +4042,6 @@ struct Verify {
     /// Pontua a identificação de vozes contra um gabarito feito à mão.
     ///
     /// O arquivo tem uma linha por legenda, com o tempo e quem fala entre
-        // O seletor de modelo saiu da interface em 21/11/2026: se o padrão
-        // voltar para um modelo antigo, não há como o usuário desfazer.
-        expect(SubtitleFileBuilder().speakerModel == .nemotron,
-               "o modelo de quem fala e o Nemotron 3")
     /// colchetes — `[1]`, ou `[6, 5, 7]` quando há mais de uma pessoa dentro
     /// da mesma legenda. É a única verdade que existe nestes vídeos: sem ela
     /// toda comparação entre modelos é indício.

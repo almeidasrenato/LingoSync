@@ -45,6 +45,7 @@ Sem áudio no argumento, não carregam modelo e rodam em milissegundos.
 | `vivo <audio>` | o que o VAD do tempo real deixa passar |
 | `captura` | só transcrever, exportação, lista de captura e de microfones |
 | `imagem` | legenda desenhada no vídeo: filtros de linha, montagem, instante exato |
+| `resolucao` | vídeo que troca de resolução no meio: a leitura da imagem atravessa (~1 s, usa o Vision) |
 | `japones` | palavra partida, hesitação, pontuação do Qwen, repartição na vírgula |
 | `frase` | tradução por frase: o que junta, o que não junta, como reparte |
 | `atualizacao` | versão do GitHub contra a do app, formato da resposta, `.dmg` |
@@ -1694,7 +1695,6 @@ substitui o anterior (`pruneTinyVoices` produz esses buracos de propósito).
 | `boundaryLead` | **0,50 s** | ver "as fronteiras chegavam tarde" |
 | `chunkOverlap` | **2 s** | sobreposição entre os blocos de 10 s do agrupamento. O padrão do FluidAudio é 0 e a mesma pessoa muda de rótulo entre blocos: acerto de 88→91%, 72→78% e 61→61% nos três gabaritos. 5 s piora o inglês e dobra o tempo |
 
-### Qual modelo é melhor, contra gabarito humano
 ### Nemotron 3 no lugar do Sortformer (21/11/2026)
 
 O FluidAudio subiu de 0.15.7 para 0.18.4 e trouxe o Nemotron 3 Diarization, o
@@ -1748,6 +1748,7 @@ Saídas em `scratchpad/transcricao-ted/resultados/fluidaudio-0.18/`.
 
 As seções abaixo são de quando o padrão era o Sortformer e a escolha existia.
 
+### Qual modelo é melhor, contra gabarito humano
 
 `Videos Exemplo/*.quem-fala*.txt` tem a marcação à mão. Acerto de identidade
 por legenda, pelo mapeamento de maioria:
@@ -2772,6 +2773,35 @@ Resíduos medidos, sem conserto:
 Fora, por não haver vídeo que meça: faixa em cima, retângulo arrastado,
 legenda fora do centro, karaokê e letreiro. Vídeo girado dá erro claro em vez
 de ler a faixa errada.
+
+### Vídeo que troca de resolução no meio (08/12/2026)
+
+"Não consegui ler os quadros" num vídeo de 3 h que tocava. É um stream
+adaptativo colado num MP4 só: a faixa alterna entre 1280×720 e 854×480 umas
+280 vezes (uma vez 640×360), com os SPS/PPS novos **dentro do quadro-chave**,
+e o cabeçalho declara só a resolução do começo. O `AVAssetReader` para na
+primeira troca:
+
+```
+descrição do MP4: 1280x720
+parou com 1441 quadros, último em 47,99 s   (a troca é em 48,02 s)
+AVFoundation -11821 "Cannot Decode" (OSStatus -12137)
+```
+
+Quando o leitor falha com `decodeFailed` em H.264, `H264SubtitleFrames`
+assume: lê as amostras comprimidas, decodifica pelo VideoToolbox e refaz a
+sessão a cada quadro-chave que traz parâmetros novos. Recomeça do início da
+faixa e descarta o que já foi entregue. O vídeo inteiro: 1413 legendas em
+653 s (16×).
+
+`tradutor-verify resolucao` fabrica o caso — dois codificadores, uma faixa,
+os parâmetros do segundo na frente do quadro-chave dele — e confere a legenda
+de **depois** da troca. O controle imprime o que o leitor do sistema entrega
+sozinho (20 de 40 quadros); se um macOS futuro decodificar a troca, o gate
+avisa que o arquivo deixou de provar alguma coisa, sem reprovar. Sem o
+desvio, reprova com a mesma mensagem que o usuário viu.
+
+Não medido: se o player toca depois da primeira troca.
 
 ### A área desenhada (23/09/2026)
 

@@ -763,7 +763,7 @@ public enum BurnedSubtitle {
         output.alwaysCopiesSampleData = false
         guard reader.canAdd(output) else { throw ReadError.cannotOpen(name) }
         reader.add(output)
-        guard reader.startReading() else { throw ReadError.cannotOpen(name) }
+        let started = reader.startReading()
         // O leitor tem de viver o laço inteiro: solto antes, o
         // `copyNextSampleBuffer` derruba o processo. O `defer` o segura e
         // ainda interrompe a decodificação quando a leitura é cancelada.
@@ -781,8 +781,35 @@ public enum BurnedSubtitle {
         var submitted = 0
         var nextSampleAt = -Double.infinity
         var videoEnd = 0.0
+        var lastFrameTime = CMTime.negativeInfinity
+        var h264Reader: H264SubtitleFrames?
         var reported = -Double.infinity
         let total = duration > 0 ? duration : 1
+
+        func nextFrame() async throws -> H264SubtitleFrames.Frame? {
+            if let h264Reader { return try h264Reader.next() }
+            while started, let buffer = output.copyNextSampleBuffer() {
+                try Task.checkCancellation()
+                let time = CMSampleBufferGetPresentationTimeStamp(buffer)
+                guard time.isNumeric, let pixels = CMSampleBufferGetImageBuffer(buffer),
+                      let band = copyBand(pixels, area: area) else { continue }
+                lastFrameTime = time
+                return H264SubtitleFrames.Frame(band: band, time: time, duration: CMSampleBufferGetDuration(buffer))
+            }
+            if reader.status == .completed { return nil }
+            try Task.checkCancellation()
+            guard (reader.error as? AVError)?.code == .decodeFailed,
+                  let format = try? await track.load(.formatDescriptions).first,
+                  CMFormatDescriptionGetMediaSubType(format) == kCMVideoCodecType_H264 else {
+                throw ReadError.cannotOpen(name)
+            }
+            // A descrição do MP4 pode ficar com a resolução inicial mesmo
+            // após um quadro-chave trazer parâmetros H.264 novos.
+            let recovered = try H264SubtitleFrames(asset: asset, track: track, name: name, area: area, after: lastFrameTime)
+            guard let frame = try recovered.next() else { throw ReadError.cannotOpen(name) }
+            h264Reader = recovered
+            return frame
+        }
 
         // As leituras voltam fora de ordem; o que depende da anterior — a
         // comparação e o refino — anda na ordem das amostras.
@@ -821,14 +848,12 @@ public enum BurnedSubtitle {
                 inFlight += 1
             }
 
-            while let buffer = output.copyNextSampleBuffer() {
+            while let decoded = try await nextFrame() {
                 try Task.checkCancellation()
-                guard let pixels = CMSampleBufferGetImageBuffer(buffer) else { continue }
-                let time = CMSampleBufferGetPresentationTimeStamp(buffer).seconds
-                guard time.isFinite, let band = copyBand(pixels, area: area) else { continue }
-                let length = CMSampleBufferGetDuration(buffer).seconds
+                let time = decoded.time.seconds
+                let length = decoded.duration.seconds
                 videoEnd = max(videoEnd, time + (length.isFinite && length > 0 ? length : (fps > 0 ? 1 / fps : 0)))
-                let frame = Frame(time: time, band: band)
+                let frame = Frame(time: time, band: decoded.band)
 
                 guard time >= nextSampleAt else {
                     frames.append(frame)
@@ -859,8 +884,6 @@ public enum BurnedSubtitle {
             }
             settle()
         }
-        if reader.status == .failed { throw ReadError.cannotOpen(name) }
-
         let cues = assemble(samples, changes: changes, end: videoEnd)
         guard !cues.isEmpty else { throw ReadError.noText(language, otherScript: otherScript, drawn: drawn != nil) }
         return Reading(cues: cues, samples: samples, changes: changes,
