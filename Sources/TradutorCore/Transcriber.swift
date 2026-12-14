@@ -121,6 +121,7 @@ public enum RecognitionEngine: String, CaseIterable, Identifiable, Sendable {
     case qwen
     /// O mesmo, no tamanho 1.7B. Só aparece com `qwen-setup.sh --grande`.
     case qwenLarge
+    case cohereNano
 
     public var id: String { rawValue }
 
@@ -137,6 +138,7 @@ public enum RecognitionEngine: String, CaseIterable, Identifiable, Sendable {
         case .whisper: "Whisper turbo"
         case .qwen: "Qwen3-ASR 0.6B"
         case .qwenLarge: "Qwen3-ASR 1.7B"
+        case .cohereNano: "Cohere Transcribe 2 Nano"
         case .apple: "Apple"
         }
     }
@@ -150,6 +152,8 @@ public enum RecognitionEngine: String, CaseIterable, Identifiable, Sendable {
         case .parakeet: Language.allCases.filter(\.hasParakeetSupport)
         case .qwen: QwenTranscriber.languages(for: .small)
         case .qwenLarge: QwenTranscriber.languages(for: .large)
+        case .cohereNano: [.portuguese, .english, .spanish, .french, .german, .italian,
+                           .dutch, .polish, .japanese, .chinese, .korean, .arabic, .vietnamese]
         }
     }
 
@@ -160,7 +164,7 @@ public enum RecognitionEngine: String, CaseIterable, Identifiable, Sendable {
     /// 0,6 s — não cabe. Ele fica nos modos de vídeo.
     public var supportsLive: Bool {
         switch self {
-        case .apple, .parakeet, .whisper: true
+        case .apple, .parakeet, .whisper, .cohereNano: true
         case .qwen, .qwenLarge: false
         }
     }
@@ -180,7 +184,7 @@ public enum RecognitionEngine: String, CaseIterable, Identifiable, Sendable {
     /// poder dizer que não.
     public var supportsDiarization: Bool {
         switch self {
-        case .apple, .parakeet, .whisper, .qwen, .qwenLarge: true
+        case .apple, .parakeet, .whisper, .qwen, .qwenLarge, .cohereNano: true
         }
     }
 
@@ -192,6 +196,8 @@ public enum RecognitionEngine: String, CaseIterable, Identifiable, Sendable {
             return QwenTranscriber.isInstalled(.small)
         case .qwenLarge:
             return QwenTranscriber.isInstalled(.large)
+        case .cohereNano:
+            return CohereNanoTranscriber.isInstalled
         case .apple:
             if #available(macOS 26.0, *) { return true }
             return false
@@ -205,12 +211,14 @@ public enum TranscriberKind: Hashable, Sendable {
     case apple
     case qwen
     case qwenLarge
+    case cohereNano
 
     public init(for language: Language, engine: RecognitionEngine = .whisper) {
         switch engine {
         case .apple where engine.isAvailable: self = .apple
         case .qwen where engine.isAvailable: self = .qwen
         case .qwenLarge where engine.isAvailable: self = .qwenLarge
+        case .cohereNano: self = .cohereNano
         // Rede de seguranca: o seletor de idioma ja limita o Parakeet aos
         // idiomas que ele cobre, mas uma preferencia gravada antes de o
         // idioma mudar chegaria aqui pedindo japones ao Parakeet.
@@ -233,6 +241,8 @@ public enum TranscriberFactory {
             return QwenTranscriber(language: language, size: .small)
         case .qwenLarge:
             return QwenTranscriber(language: language, size: .large)
+        case .cohereNano:
+            return CohereNanoTranscriber(language: language)
         case .apple:
             if #available(macOS 26.0, *) { return AppleSpeechTranscriber(language: language) }
             // Inalcançável: `.apple` só sai de `TranscriberKind` quando disponível.

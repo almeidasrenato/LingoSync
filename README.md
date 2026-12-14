@@ -236,7 +236,16 @@ Recognition, chosen in the panel and limited by language:
 | **Apple** (default) | de, en, es, fr, it, ja, ko, pt, zh | macOS 26 `SpeechAnalyzer` |
 | **Parakeet TDT v3** | 10 European languages | ~120× real time, 469 MB |
 | **Whisper turbo** | all | slower, broader, 1.2 GB |
+| **Cohere Transcribe 2 Nano** | ar, de, en, es, fr, it, ja, ko, nl, pl, pt, vi, zh | Optional local MLX engine for live audio and files, 568 MB of weights |
 | **Qwen3-ASR** 0.6B / 1.7B | 13 and 14 languages | out of process, **video only** |
+
+To enable Nano on Apple Silicon, install [uv](https://docs.astral.sh/uv/) and run
+`Scripts/cohere-setup.sh` from this checkout. Reopen the app and select
+**Cohere Transcribe 2 Nano**. The installer creates a separate Python environment
+under `~/Library/Application Support/Tradutor/cohere-nano` and downloads the
+[8-bit weights](https://huggingface.co/mlx-community/cohere-transcribe-2.0-nano-8bit).
+Live recognition reuses the loaded model. Files use clean transcription with
+word timing. The command-line engine name is `cohereNano`.
 
 Translation: **Apple** (default, local), **DeepL**, **Google**, **Gemini**,
 **Hunyuan-MT-7B** (local, out of process) and **Transcribe only**. All of them
@@ -324,7 +333,7 @@ open -n build/Tradutor.app --args --selftest-layout     # renders the screens to
 ## Privacy
 
 With the local engines, audio never leaves your Mac — Apple, Parakeet, Whisper,
-Qwen and Hunyuan run on-device, and after the first download loading uses no
+Qwen, Cohere Nano and Hunyuan run on-device, and after the first download loading uses no
 network. The DeepL, Google and Gemini translators **send text out** (never
 audio), which is why they are not the default and why the panel states the
 cost of each before you pick it.

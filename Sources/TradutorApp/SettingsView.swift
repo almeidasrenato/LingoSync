@@ -223,6 +223,8 @@ struct SettingsView: View {
                        "macOS recognition · languages installed on the system")
         case .parakeet: L("Parakeet v3 · reconhecimento rápido", "Parakeet v3 · fast recognition")
         case .whisper: L("Whisper turbo · cobertura ampla, mais lento", "Whisper turbo · broad coverage, slower")
+        case .cohereNano: L("Cohere Nano · local, ao vivo e em arquivos",
+                            "Cohere Nano · on-device, live and files")
         case .qwen: L("Qwen3-ASR 0.6B · melhor em japonês, 27× tempo real",
                       "Qwen3-ASR 0.6B · best for Japanese, 27× real time")
         case .qwenLarge: L("Qwen3-ASR 1.7B · o mais preciso, 7× tempo real",

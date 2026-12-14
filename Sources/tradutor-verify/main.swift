@@ -215,6 +215,28 @@ struct Verify {
         case "lotes": await batchSizeGate()
         case "sobreposicao": await overlapGate()
         case "motores": await engineGate()
+        case "nano":
+            guard arguments.count >= 4, let language = Language(rawValue: arguments[3]),
+                  let samples = load16kMono(path: arguments[2]), samples.count >= 9600 else {
+                print("uso: nano <audio de pelo menos 0,6 s> <idioma>"); exit(1)
+            }
+            let nano = TranscriberFactory.make(for: language, engine: .cohereNano)
+            do {
+                try await nano.prepare { _, _ in }
+                var timings: [Double] = []
+                var nonempty = 0
+                for count in stride(from: 9600, through: min(192000, samples.count), by: 9600) {
+                    let start = Date()
+                    let text = try await nano.transcribe(Array(samples.prefix(count)))
+                    timings.append(Date().timeIntervalSince(start))
+                    if !text.isEmpty { nonempty += 1 }
+                }
+                let sorted = timings.sorted()
+                print(String(format: "%@ · %d/%d com texto · primeira %.0f ms · mediana %.0f ms · max %.0f ms",
+                             nano.engineName, nonempty, timings.count, timings[0]*1000,
+                             sorted[sorted.count / 2]*1000, sorted.last!*1000))
+                if nonempty == 0 { exit(1) }
+            } catch { print("FALHA: \(error.localizedDescription)"); exit(1) }
         case "captura": await captureGate()
         case "atualizacao": updateGate()
         case "interface": interfaceGate()
@@ -4391,7 +4413,24 @@ struct Verify {
             expect(motor.supportedLanguages?.contains(.thai) == false,
                    "\(motor.displayName) nao oferece tailandes")
         }
-        for motor in [RecognitionEngine.apple, .parakeet, .whisper] {
+        let nano = RecognitionEngine.cohereNano
+        expect(nano.supportedLanguages?.contains(.portuguese) == true &&
+               nano.supportedLanguages?.contains(.japanese) == true &&
+               nano.supportedLanguages?.contains(.russian) == false, "idiomas do Cohere Nano")
+        expect(nano.supportsDiarization && TranscriberFactory.make(for: .english, engine: nano)
+               is CohereNanoTranscriber, "Nano usa o motor com tempos de palavra")
+        let umMinutoEMeio = [Float](repeating: 0.1, count: 90 * 16_000)
+        let janelas = CohereNanoTranscriber.windows(umMinutoEMeio, voice: [14...20, 21...50, 60...80, 89...95])
+        expect([219_200, 955_200, 1_419_200].allSatisfy { corte in janelas.contains { $0.lowerBound == corte } },
+               "Nano abre janela onde a voz volta, sem musica antes da fala")
+        expect(!janelas.contains { $0.lowerBound == 331_200 }, "pausa curta nao abre janela no Nano")
+        for partes in [janelas, CohereNanoTranscriber.windows(umMinutoEMeio, voice: [])] {
+            expect(partes.first?.lowerBound == 0 && partes.last?.upperBound == umMinutoEMeio.count
+                   && zip(partes, partes.dropFirst()).allSatisfy { $0.upperBound == $1.lowerBound }
+                   && partes.allSatisfy { !$0.isEmpty && $0.count <= 35 * 16_000 },
+                   "janelas do Nano cobrem o audio inteiro, sem buraco e ate 35 s")
+        }
+        for motor in [RecognitionEngine.apple, .parakeet, .whisper, .cohereNano] {
             expect(motor.forLive == motor, "\(motor.displayName) ao vivo continua sendo ele mesmo")
         }
 

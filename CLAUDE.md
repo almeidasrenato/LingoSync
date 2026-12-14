@@ -510,6 +510,7 @@ sozinho.
 | `.whisper` | todos | Whisper turbo, mais lento e mais amplo |
 | `.qwen` | 13 idiomas (sem inglês) | Qwen3-ASR 0.6B, **só em vídeo**, fora do processo |
 | `.qwenLarge` | 14 de 18 | o mesmo em 1.7B, com `qwen-setup.sh --grande` |
+| `.cohereNano` | 13 idiomas | Cohere Transcribe 2 Nano 8 bits, ao vivo e em vídeo, fora do processo (`cohere-setup.sh`) |
 
 Parakeet e Whisper eram um item só; são dois modelos com cobertura e velocidade
 diferentes, e agora são duas escolhas. `TranscriberKind` ainda manda o Parakeet
@@ -706,6 +707,33 @@ mudaria a ordem de grandeza é sair do MLX —
 `FluidInference/qwen3-asr-0.6b-coreml` existe, mas o FluidAudio que o app já
 usa **não expõe ASR do Qwen**, só TTS (o backend experimental saiu na 0.15.3;
 conferido de novo na 0.18.4). Seria escrever o laço de decodificação à mão.
+
+### Cohere Transcribe 2 Nano: dois defeitos de janela (14/12/2026)
+
+Worker MLX residente (`Scripts/cohere-worker.py`), 16 min de vídeo em ~12 s.
+O app roda a **cópia instalada** em `Application Support/Tradutor/cohere-nano`:
+mudou o script, rode `cohere-setup.sh` de novo.
+
+- **O modelo entra em laço** em risada e música ("É. É. É…") até o teto de
+  tokens, e o alinhador recusa a janela (`Not enough audio frames for the
+  transcript's CTC labels`) — o vídeo inteiro caía. O teto agora sai da
+  duração, e a janela que falha é partida no ponto mais quieto e refeita.
+  `cohere-worker.py --selftest`.
+- **Janela que abre com música ou silêncio perde as primeiras falas**, sem
+  erro nenhum: 18 s no vídeo de 9 min, a apresentação no TED. Voz que volta
+  depois de 4 s (Sortformer) abre janela nova; nenhum áudio é descartado, e
+  sem o detector valem as janelas fixas. Gate em `motores`.
+
+```
+                                      antes    depois
+TED, CER contra a legenda oficial     10,1%     9,0%   (leitura 6,7 → 6,2%)
+9 min japonês, contra o Qwen 1.7B     15,5%    12,1%
+japonês curto, contra o Qwen 1.7B     22,2%    22,2%
+inglês (2 vídeos), idem            4,2 e 3,1%  4,2 e 3,5%
+```
+
+Continua o pior dos quatro no TED (Whisper 8,0%, Qwen 1.7B 8,1%, Apple 8,5%).
+Mudar o tamanho da janela (10 a 35 s) foi medido e não tem tendência.
 
 ### A lista de termos foi removida
 
